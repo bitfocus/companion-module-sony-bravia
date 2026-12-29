@@ -37,12 +37,7 @@ class braviaInstance extends InstanceBase {
 			webAppUrl: '',
 		}
 
-		this.CHOICES_INPUTS = [
-			{ id: 'extInput:component?port=1', label: 'Component 1' },
-			{ id: 'extInput:component?port=2', label: 'Component 2' },
-			{ id: 'extInput:hdmi?port=1', label: 'HDMI 1' },
-			{ id: 'extInput:hdmi?port=2', label: 'HDMI 2' },
-		]
+		this.buildInputList()
 	}
 
 	async destroy() {

@@ -168,12 +168,19 @@ module.exports = {
 	buildInputList: function () {
 		let self = this
 
-		self.CHOICES_INPUTS = []
-
-		for (let i = 0; i < self.DATA.inputs.length; i++) {
-			let input = self.DATA.inputs[i]
-			self.CHOICES_INPUTS.push({ id: input.uri, label: input.title })
+		if (!self.DATA.inputs?.length) {
+			self.CHOICES_INPUTS = [
+				{ id: 'extInput:component?port=1', label: 'Component 1' },
+				{ id: 'extInput:component?port=2', label: 'Component 2' },
+				{ id: 'extInput:hdmi?port=1', label: 'HDMI 1' },
+				{ id: 'extInput:hdmi?port=2', label: 'HDMI 2' },
+				{ id: 'extInput:hdmi?port=3', label: 'HDMI 3' },
+				{ id: 'extInput:hdmi?port=4', label: 'HDMI 4' },
+			]
+			return
 		}
+
+		self.CHOICES_INPUTS = self.DATA.inputs.map((input) => ({ id: input.uri, label: input.title }))
 	},
 
 	buildAppList: function () {
