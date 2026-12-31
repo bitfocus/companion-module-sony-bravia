@@ -3,14 +3,37 @@ const entities = require('entities')
 
 const Client = require('node-rest-client').Client
 
+const UNREACHABLE_ERROR_CODES = new Set(['EHOSTUNREACH', 'ENETUNREACH', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTDOWN'])
+
+function isUnreachableError(error) {
+	if (!error) {
+		return false
+	}
+
+	if (error.code && UNREACHABLE_ERROR_CODES.has(error.code)) {
+		return true
+	}
+
+	const errorString = error.toString()
+	for (const code of UNREACHABLE_ERROR_CODES) {
+		if (errorString.includes(code)) {
+			return true
+		}
+	}
+
+	return false
+}
+
 module.exports = {
 	initConnection: function () {
 		let self = this
 
 		self.updateStatus(InstanceStatus.Connecting)
 
-		self.sendCommand('avContent', 'getCurrentExternalInputsStatus', {}, 'allinputs')
-		self.sendCommand('appControl', 'getApplicationList', {}, 'allapps')
+		self.endpointErrors = {}
+		self.inputsLoaded = false
+		self.appsLoaded = false
+		self.DATA.powerState = false
 
 		self.getInformation()
 		self.setupInterval()
@@ -41,9 +64,63 @@ module.exports = {
 		let self = this
 
 		self.sendCommand('system', 'getPowerStatus', {}, 'power')
+
+		if (self.DATA.powerState) {
+			self.getDeviceDetails()
+		}
+	},
+
+	getDeviceDetails: function () {
+		let self = this
+
 		self.sendCommand('audio', 'getVolumeInformation', {}, 'volume')
 		self.sendCommand('avContent', 'getPlayingContentInfo', {}, 'input')
 		self.sendCommand('appControl', 'getWebAppStatus', {}, 'webapp')
+	},
+
+	handleCommandSuccess: function (service, method) {
+		let self = this
+
+		if (!self.endpointErrors) {
+			return
+		}
+
+		const key = `${service}/${method}`
+		if (self.endpointErrors[key]) {
+			delete self.endpointErrors[key]
+			if (Object.keys(self.endpointErrors).length === 0) {
+				self.log('info', 'Connection restored.')
+			}
+		}
+	},
+
+	handleCommandError: function (service, method, error, request = undefined) {
+		let self = this
+
+		if (!self.endpointErrors) {
+			self.endpointErrors = {}
+		}
+
+		const key = `${service}/${method}`
+		const errorString = error.toString()
+		const alreadyActive = Object.values(self.endpointErrors).includes(errorString)
+		const unreachable = isUnreachableError(error)
+
+		self.endpointErrors[key] = errorString
+
+		if (unreachable && request === 'power' && self.DATA.powerState) {
+			self.DATA.powerState = false
+			self.checkFeedbacks()
+			self.checkVariables()
+		}
+
+		if (!alreadyActive) {
+			const status = unreachable ? InstanceStatus.ConnectionFailure : InstanceStatus.UnknownError
+			self.updateStatus(status, 'Failed to send command: ' + errorString)
+			self.log('error', `Error Sending Command (${key}): ${errorString}`)
+		} else if (self.config.verbose) {
+			self.log('debug', `Repeated error sending command (${key}): ${errorString}`)
+		}
 	},
 
 	sendCommand: function (service, method, params, request = undefined) {
@@ -60,6 +137,10 @@ module.exports = {
 		}
 
 		if (self.config.psk !== undefined && self.config.psk !== '') {
+			if (self.config.verbose) {
+				self.log('debug', `Sending command (${service}/${method}): ${JSON.stringify(cmdObj)}`)
+			}
+
 			let args = {
 				data: cmdObj,
 				headers: {
@@ -75,24 +156,40 @@ module.exports = {
 					//do something with response
 					try {
 						if (response.statusCode == 200) {
-							self.updateStatus(InstanceStatus.Ok)
+							self.handleCommandSuccess(service, method)
+							if (request === 'power' || !self.endpointErrors || Object.keys(self.endpointErrors).length === 0) {
+								self.updateStatus(InstanceStatus.Ok)
+							}
 							if (request) {
 								if (data.result) {
 									switch (request) {
 										case 'allinputs':
 											self.DATA.inputs = data.result[0]
+											self.inputsLoaded = true
 											self.buildInputList()
 											self.initFeedbacks()
 											self.initPresets()
 											break
 										case 'allapps':
 											self.DATA.apps = data.result[0]
+											self.appsLoaded = true
 											self.buildAppList()
 											self.initPresets()
 											break
-										case 'power':
-											self.DATA.powerState = data.result[0].status === 'active' ? true : false
+										case 'power': {
+											const wasPoweredOn = self.DATA.powerState
+											self.DATA.powerState = data.result[0].status === 'active'
+											if (self.DATA.powerState && !wasPoweredOn) {
+												if (!self.inputsLoaded) {
+													self.sendCommand('avContent', 'getCurrentExternalInputsStatus', {}, 'allinputs')
+												}
+												if (!self.appsLoaded) {
+													self.sendCommand('appControl', 'getApplicationList', {}, 'allapps')
+												}
+												self.getDeviceDetails()
+											}
 											break
+										}
 										case 'volume':
 											self.DATA.volumeLevel = data.result[0][0].volume
 											self.DATA.muteState = data.result[0][0].mute
@@ -108,8 +205,9 @@ module.exports = {
 											break
 									}
 								} else {
-									if (data.error) {
+									if (data.error && self.config.verbose) {
 										//some error like display is probably off
+										self.log('debug', `API error for ${service}/${method}: ${JSON.stringify(data.error)}`)
 									}
 								}
 							}
@@ -131,8 +229,7 @@ module.exports = {
 					}
 				})
 				.on('error', function (error) {
-					self.updateStatus(InstanceStatus.UnknownError, 'Failed to sending command ' + error.toString())
-					self.log('error', 'Error Sending Command ' + error.toString())
+					self.handleCommandError(service, method, error, request)
 				})
 		} else {
 			self.updateStatus(InstanceStatus.BadConfig, 'No PSK set, not sending.')
